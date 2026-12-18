@@ -1,0 +1,16 @@
+# Python 3.12 (TensorFlow does not support 3.13+ everywhere yet)
+keras>=3.0
+tensorflow-cpu>=2.16   # Keras 3 backend; on Kaggle/Linux plain `tensorflow` is fine
+numpy
+pandas
+scikit-learn
+joblib
+matplotlib
+jupyter
+nbconvert
+ipykernel
+pytest
+
+# Later phases (quantization + FPGA C++ emulation)
+HGQ2
+hls4ml
