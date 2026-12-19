@@ -18,6 +18,14 @@ def scores_from_probs(probs, y_true):
     return {"accuracy": float(acc), "auc_macro": float(auc), "n_test": int(len(y_true))}
 
 
-def evaluate_keras(model, X_scaled, y_true, batch_size=4096):
-    probs = model.predict(X_scaled, batch_size=batch_size, verbose=0)
-    return scores_from_probs(probs, y_true)
+def softmax(logits):
+    """Turn raw class scores into probabilities."""
+    z = np.asarray(logits, dtype=np.float64)
+    z = np.exp(z - z.max(axis=1, keepdims=True))
+    return z / z.sum(axis=1, keepdims=True)
+
+
+def evaluate_keras(model, X_scaled, y_true, batch_size=4096, from_logits=False):
+    """from_logits: True for the quantized models, which have no softmax layer."""
+    out = model.predict(X_scaled, batch_size=batch_size, verbose=0)
+    return scores_from_probs(softmax(out) if from_logits else out, y_true)

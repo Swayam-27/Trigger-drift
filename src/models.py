@@ -1,10 +1,14 @@
-"""Model builders. For now only the float (unquantized) baseline MLP.
+"""Model builders: the float baseline MLP and its HGQ2 quantized version.
 
 Architecture = the standard hls4ml jet-tagging benchmark:
 16 inputs -> Dense 64 -> Dense 32 -> Dense 32 (ReLU) -> Dense 5 (softmax).
 """
 
 import keras
+from hgq.config import QuantizerConfig
+from hgq.constraints import Constant
+from hgq.layers import QDense
+from hgq.utils import trace_minmax
 from keras import layers, regularizers
 
 N_FEATURES = 16
@@ -46,3 +50,75 @@ def train(model, X_train, y_train, epochs=30, batch_size=1024, verbose=2):
     return model.fit(X_train, y_train, epochs=epochs, batch_size=batch_size,
                      validation_split=0.25, shuffle=True,
                      callbacks=[stop], verbose=verbose)
+
+
+def _fixed_width(place, bits, signed, per_feature=False):
+    """Quantizer with a fixed total width of `bits`, sign bit included.
+
+    HGQ2 can learn bit widths. We switch that off: the Constant constraint
+    pins the width and br=None removes the penalty that would shrink it.
+    HGQ2's b0 does not count the sign bit, hence bits - 1 for signed values.
+
+    In WRAP mode HGQ2 sets the integer bits from the largest value it has
+    seen; the remaining bits become fraction bits.
+    """
+    b = bits - 1 if signed else bits
+    # (0,) = one range per feature; (0, 1) = one range for the whole tensor
+    if place == "bias":
+        axes = (0,)
+    else:
+        axes = (0,) if per_feature else (0, 1)
+    return QuantizerConfig("kbi", place, k0=signed, b0=b, i0=2,
+                           bc=Constant(b), br=None, ic=None, ir=None,
+                           round_mode="RND", overflow_mode="WRAP",
+                           homogeneous_axis=axes)
+
+
+def build_quant_mlp(bits, seed, input_range="feature", l1=1e-4):
+    """Compiled MLP with inputs, weights, biases and activations at `bits` bits.
+
+    input_range: "feature" gives each of the 16 inputs its own integer bits,
+        "layer" shares one setting. The total width is `bits` either way.
+
+    The model outputs logits (scores before softmax), not quantized. Softmax
+    is applied in the loss and in evaluate.py; it never changes which class
+    wins, so accuracy is the same as with a softmax layer.
+    """
+    if bits < 2:
+        raise ValueError("bits must be at least 2 (one sign bit + one value bit)")
+    if input_range not in ("feature", "layer"):
+        raise ValueError("input_range must be 'feature' or 'layer'")
+    keras.utils.set_random_seed(seed)
+
+    model = keras.Sequential(name=f"quant_mlp_{bits}bit")
+    model.add(keras.Input(shape=(N_FEATURES,)))
+    sizes = (*HIDDEN, N_CLASSES)
+    for i, units in enumerate(sizes):
+        first, last = i == 0, i == len(sizes) - 1
+        model.add(QDense(
+            units,
+            activation=None if last else "relu",
+            kernel_initializer="lecun_uniform",
+            kernel_regularizer=regularizers.l1(l1),
+            # Each layer quantizes its own input, so this also quantizes the
+            # previous layer's ReLU output (never negative: no sign bit).
+            iq_conf=_fixed_width("datalane", bits, signed=first,
+                                 per_feature=first and input_range == "feature"),
+            kq_conf=_fixed_width("weight", bits, signed=True),
+            bq_conf=_fixed_width("bias", bits, signed=True),
+            enable_oq=False,
+            enable_ebops=False,  # no hardware-cost term in the loss
+            name="output" if last else f"fc{i + 1}"))
+    model.compile(optimizer=keras.optimizers.Adam(learning_rate=1e-3),
+                  loss=keras.losses.SparseCategoricalCrossentropy(from_logits=True),
+                  metrics=["accuracy"])
+    return model
+
+
+def set_integer_bits(model, X_train):
+    """Fix the integer bits from the range of the TRAINING data.
+
+    Call once after training and before evaluating or saving. Never pass test
+    or drifted data: that would hide the overflow we want to measure.
+    """
+    trace_minmax(model, X_train, batch_size=4096)
