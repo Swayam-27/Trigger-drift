@@ -17,7 +17,7 @@ COLUMNS = [
     "overflow", "drift_kind", "drift_strength", "accuracy", "auc_macro", "n_test",
 ]
 
-MODEL_KINDS = {"float", "quant", "quant_driftaware"}
+MODEL_KINDS = {"float", "quant", "quant_learned", "quant_driftaware"}
 BACKENDS = {"keras", "hls4ml"}
 OVERFLOWS = {"wrap", "sat"}
 DRIFT_KINDS = {"none", "energy_scale", "pileup", "resolution"}

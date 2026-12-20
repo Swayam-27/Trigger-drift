@@ -2,27 +2,36 @@
 
 import matplotlib.pyplot as plt
 
-BLUE, INK, MUTED, GRID = "#257de0", "#191919", "#666666", "#e7e7e7"
+BLUE, ORANGE, INK, MUTED, GRID = "#257de0", "#f47230", "#191919", "#666666", "#e7e7e7"
 
 
 def plot_accuracy_vs_bits(results, out_path=None):
     """Clean test accuracy against bit width: mean and spread over seeds."""
     clean = results[(results["drift_kind"] == "none") & (results["backend"] == "keras")]
-    quant = clean[clean["model_kind"] == "quant"]
-    stats = quant.groupby("bits")["accuracy"].agg(["mean", "std", "count"]).sort_index()
+    quant = clean[clean["model_kind"].isin(["quant", "quant_learned"])]
+    stats = quant.groupby(["model_kind", "bits"])["accuracy"].agg(["mean", "std", "count"])
+    bits = sorted(quant["bits"].unique())
     baseline = clean[clean["model_kind"] == "float"]["accuracy"].mean()
 
     fig, ax = plt.subplots(figsize=(7, 4.2), dpi=150)
-    x = range(len(stats))  # even spacing, so 2, 3 and 4 bits are not squashed
+    x = {b: i for i, b in enumerate(bits)}  # even spacing, so low bits are not squashed
     ax.axhline(baseline, color=MUTED, lw=1, ls="--")
     ax.annotate(f"Float model: {baseline:.3f}", (0, baseline), xytext=(0, 5),
                 textcoords="offset points", color=MUTED, fontsize=9)
-    ax.errorbar(x, stats["mean"], yerr=stats["std"].fillna(0), color=BLUE,
-                lw=2, marker="o", ms=8, capsize=4, elinewidth=1.5)
+    for kind, label, color, marker in (
+            ("quant", "Range covers the maximum", BLUE, "o"),
+            ("quant_learned", "Learned range, outliers clamped", ORANGE, "s")):
+        if kind not in stats.index.get_level_values("model_kind"):
+            continue
+        s = stats.loc[kind]
+        ax.errorbar([x[b] for b in s.index], s["mean"], yerr=s["std"].fillna(0),
+                    color=color, lw=2, marker=marker, ms=7, capsize=4,
+                    elinewidth=1.5, label=label)
+    ax.legend(loc="center right", frameon=False, labelcolor=MUTED, fontsize=9)
     ax.axhline(0.2, color=MUTED, lw=1, ls=":")
-    ax.annotate("Random guessing: about 0.2", (len(stats) - 1, 0.2), xytext=(0, 5),
+    ax.annotate("Random guessing: about 0.2", (len(bits) - 1, 0.2), xytext=(0, 5),
                 textcoords="offset points", ha="right", color=MUTED, fontsize=9)
-    ax.set_xticks(list(x), [str(int(b)) for b in stats.index])
+    ax.set_xticks(list(x.values()), [str(int(b)) for b in bits])
     ax.set_xlabel("Bits per number", color=INK)
     ax.set_ylabel("Test accuracy", color=INK)
     ax.set_ylim(0.1, 0.85)

@@ -30,8 +30,11 @@ Hard deadline: CERN openlab application, 21 January 2027, 23:59 Geneva time. The
 | Model | Standard hls4ml benchmark MLP: 16 inputs, Dense 64, 32, 32 with ReLU, Dense 5 with softmax |
 | Quantization | HGQ2 (Keras 3). Inputs, weights and activations quantized at the SAME bit width per model |
 | Bit widths | 16, 12, 8, 6, 4, 3, 2 |
-| Seeds | 5 per bit width (35 quantized models) plus a float baseline |
-| Integer bits | Set the usual way, from the range of the training data. No extra headroom |
+| Seeds | 5 per bit width, for each of the two range methods (2 x 35 quantized models) plus a float baseline |
+| Integer bits | Two methods, both kept (decided 2026-12-20). `quant`: from the largest value in the training data, no extra headroom, wrap. `quant_learned`: range trained with the weights, outliers saturate. Reason: with the max method, outliers stretch the range and low-bit models lose far more clean accuracy than they should. Extra question: do the tighter learned ranges break more easily under drift? |
+| Input ranges | One range per input feature, same bit width for all |
+| Final scores | The 5 output scores are not quantized; softmax is applied outside the model |
+| 2-bit models | Shown in the clean plot. Leave any model that is at chance level out of drift conclusions: it has no accuracy to lose |
 | Overflow | Test both wrap (hls4ml default) and saturate in the hls4ml check |
 | Main metric | Accuracy for the headline plot. Macro AUC (one-vs-rest) as the second plot |
 | Fixes to test | (1) drift-aware training on the 4-, 3- and 2-bit models, (2) saturate on overflow |
@@ -86,7 +89,7 @@ Every evaluation appends exactly one row with these columns:
 
 `run_id, timestamp, phase, model_kind, bits, seed, backend, overflow, drift_kind, drift_strength, accuracy, auc_macro, n_test`
 
-- `model_kind`: `float`, `quant`, `quant_driftaware`
+- `model_kind`: `float`, `quant`, `quant_learned`, `quant_driftaware`
 - `bits`: integer, or empty for float
 - `backend`: `keras` or `hls4ml`
 - `overflow`: `wrap`, `sat`, or empty for Keras

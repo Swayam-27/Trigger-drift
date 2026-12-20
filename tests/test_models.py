@@ -13,12 +13,12 @@ from src.models import build_quant_mlp, set_integer_bits  # noqa: E402
 BITS = [16, 12, 8, 6, 4, 3, 2]
 
 
-def trained(bits, input_range="feature"):
+def trained(bits, range_mode="max", input_range="feature"):
     """Tiny model trained for one epoch on made-up data."""
     rng = np.random.default_rng(0)
     X = rng.normal(size=(1024, 16)).astype("float32")
     y = rng.integers(0, 5, size=1024)
-    model = build_quant_mlp(bits, seed=0, input_range=input_range)
+    model = build_quant_mlp(bits, seed=0, range_mode=range_mode, input_range=input_range)
     model.fit(X, y, epochs=1, batch_size=256, verbose=0)
     set_integer_bits(model, X)
     return model, X
@@ -30,10 +30,11 @@ def widths(q):
     return np.asarray(q.k) + np.asarray(q.b)
 
 
-@pytest.mark.parametrize("input_range", ["feature", "layer"])
+@pytest.mark.parametrize("range_mode,input_range",
+                         [("max", "feature"), ("max", "layer"), ("learned", "feature")])
 @pytest.mark.parametrize("bits", BITS)
-def test_width_is_fixed(bits, input_range):
-    model, X = trained(bits, input_range)
+def test_width_is_fixed(bits, range_mode, input_range):
+    model, X = trained(bits, range_mode, input_range)
     x = X
     for layer in model.layers:
         for q in (layer.iq, layer.kq, layer.bq):
@@ -63,8 +64,16 @@ def test_out_of_range_input_wraps():
     assert np.all(np.asarray(q(too_big.astype("float32"))) < 0)
 
 
-def test_save_and_reload_is_identical(tmp_path):
-    model, X = trained(4)
+def test_learned_range_clamps_outliers():
+    model, _ = trained(6, "learned")
+    q = model.layers[0].iq
+    out = np.asarray(q(np.full((1, 16), 1000.0, dtype="float32")))
+    np.testing.assert_allclose(out.ravel(), np.asarray(q.quantizer.max).ravel())
+
+
+@pytest.mark.parametrize("range_mode", ["max", "learned"])
+def test_save_and_reload_is_identical(tmp_path, range_mode):
+    model, X = trained(4, range_mode)
     model.save(tmp_path / "m.keras")
     again = keras.models.load_model(tmp_path / "m.keras")
     np.testing.assert_array_equal(model.predict(X, verbose=0), again.predict(X, verbose=0))

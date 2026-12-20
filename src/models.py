@@ -4,6 +4,8 @@ Architecture = the standard hls4ml jet-tagging benchmark:
 16 inputs -> Dense 64 -> Dense 32 -> Dense 32 (ReLU) -> Dense 5 (softmax).
 """
 
+import math
+
 import keras
 from hgq.config import QuantizerConfig
 from hgq.constraints import Constant
@@ -52,15 +54,17 @@ def train(model, X_train, y_train, epochs=30, batch_size=1024, verbose=2):
                      callbacks=[stop], verbose=verbose)
 
 
-def _fixed_width(place, bits, signed, per_feature=False):
+def _fixed_width(place, bits, signed, per_feature=False, range_mode="max", start=2):
     """Quantizer with a fixed total width of `bits`, sign bit included.
 
     HGQ2 can learn bit widths. We switch that off: the Constant constraint
     pins the width and br=None removes the penalty that would shrink it.
     HGQ2's b0 does not count the sign bit, hence bits - 1 for signed values.
 
-    In WRAP mode HGQ2 sets the integer bits from the largest value it has
-    seen; the remaining bits become fraction bits.
+    Integer bits decide how large a value fits; the rest are fraction bits.
+    range_mode "max": integer bits follow the largest value seen (WRAP).
+    range_mode "learned": integer bits are trained like a weight, beginning
+        at `start`, and larger values are clamped (saturate).
     """
     b = bits - 1 if signed else bits
     # (0,) = one range per feature; (0, 1) = one range for the whole tensor
@@ -68,15 +72,21 @@ def _fixed_width(place, bits, signed, per_feature=False):
         axes = (0,)
     else:
         axes = (0,) if per_feature else (0, 1)
-    return QuantizerConfig("kbi", place, k0=signed, b0=b, i0=2,
+    if range_mode == "max":
+        overflow, start = "WRAP", 2  # start hardly matters: the range follows the data
+    else:
+        overflow = "SAT" if place == "datalane" else "SAT_SYM"
+    return QuantizerConfig("kbi", place, k0=signed, b0=b, i0=start,
                            bc=Constant(b), br=None, ic=None, ir=None,
-                           round_mode="RND", overflow_mode="WRAP",
+                           round_mode="RND", overflow_mode=overflow,
                            homogeneous_axis=axes)
 
 
-def build_quant_mlp(bits, seed, input_range="feature", l1=1e-4):
+def build_quant_mlp(bits, seed, range_mode="max", input_range="feature", l1=1e-4):
     """Compiled MLP with inputs, weights, biases and activations at `bits` bits.
 
+    range_mode: "max" sets each range from the largest training value;
+        "learned" trains the ranges and clamps outliers. See _fixed_width.
     input_range: "feature" gives each of the 16 inputs its own integer bits,
         "layer" shares one setting. The total width is `bits` either way.
 
@@ -86,6 +96,8 @@ def build_quant_mlp(bits, seed, input_range="feature", l1=1e-4):
     """
     if bits < 2:
         raise ValueError("bits must be at least 2 (one sign bit + one value bit)")
+    if range_mode not in ("max", "learned"):
+        raise ValueError("range_mode must be 'max' or 'learned'")
     if input_range not in ("feature", "layer"):
         raise ValueError("input_range must be 'feature' or 'layer'")
     keras.utils.set_random_seed(seed)
@@ -95,6 +107,10 @@ def build_quant_mlp(bits, seed, input_range="feature", l1=1e-4):
     sizes = (*HIDDEN, N_CLASSES)
     for i, units in enumerate(sizes):
         first, last = i == 0, i == len(sizes) - 1
+        # Learned weight ranges start at the size of the starting weights
+        # (lecun_uniform limit); too wide a range would round them all to zero.
+        fan_in = N_FEATURES if first else sizes[i - 1]
+        w_start = math.ceil(math.log2(math.sqrt(3 / fan_in)))
         model.add(QDense(
             units,
             activation=None if last else "relu",
@@ -103,9 +119,12 @@ def build_quant_mlp(bits, seed, input_range="feature", l1=1e-4):
             # Each layer quantizes its own input, so this also quantizes the
             # previous layer's ReLU output (never negative: no sign bit).
             iq_conf=_fixed_width("datalane", bits, signed=first,
-                                 per_feature=first and input_range == "feature"),
-            kq_conf=_fixed_width("weight", bits, signed=True),
-            bq_conf=_fixed_width("bias", bits, signed=True),
+                                 per_feature=first and input_range == "feature",
+                                 range_mode=range_mode),
+            kq_conf=_fixed_width("weight", bits, signed=True,
+                                 range_mode=range_mode, start=w_start),
+            bq_conf=_fixed_width("bias", bits, signed=True,
+                                 range_mode=range_mode, start=w_start),
             enable_oq=False,
             enable_ebops=False,  # no hardware-cost term in the loss
             name="output" if last else f"fc{i + 1}"))
@@ -120,5 +139,6 @@ def set_integer_bits(model, X_train):
 
     Call once after training and before evaluating or saving. Never pass test
     or drifted data: that would hide the overflow we want to measure.
+    Does nothing to "learned" models, whose ranges were set by training.
     """
     trace_minmax(model, X_train, batch_size=4096)
