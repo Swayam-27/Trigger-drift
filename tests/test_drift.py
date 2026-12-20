@@ -1,0 +1,83 @@
+"""Check that drift() changes what it should, and nothing else."""
+
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from src.data import scale  # noqa: E402
+from src.drift import MASS, MULTIPLICITY, STRENGTHS, drift  # noqa: E402
+
+# Made-up jets: four features of very different size
+STD = np.array([0.01, 1.0, 40.0, 20.0])
+
+
+@pytest.fixture
+def X():
+    values = np.random.default_rng(0).normal(size=(20000, 4)) * STD + 5 * STD
+    return pd.DataFrame(values.astype("float32"),
+                        columns=["small", "medium", MASS, MULTIPLICITY])
+
+
+def rng():
+    return np.random.default_rng(1)
+
+
+@pytest.mark.parametrize("kind", STRENGTHS)
+def test_strength_zero_changes_nothing(X, kind):
+    pd.testing.assert_frame_equal(drift(X, kind, 0, rng(), train_std=STD), X, check_exact=True)
+
+
+@pytest.mark.parametrize("kind", STRENGTHS)
+def test_original_is_not_modified(X, kind):
+    before = X.copy()
+    drift(X, kind, STRENGTHS[kind][-1], rng(), train_std=STD)
+    pd.testing.assert_frame_equal(X, before, check_exact=True)
+
+
+@pytest.mark.parametrize("strength", STRENGTHS["energy_scale"])
+def test_energy_scale_multiplies_only_the_mass(X, strength):
+    out = drift(X, "energy_scale", strength)
+    np.testing.assert_allclose(out[MASS], X[MASS] * (1 + strength), rtol=1e-6)
+    pd.testing.assert_frame_equal(out.drop(columns=MASS), X.drop(columns=MASS), check_exact=True)
+
+
+@pytest.mark.parametrize("strength", STRENGTHS["pileup"])
+def test_pileup_adds_only_to_the_particle_count(X, strength):
+    out = drift(X, "pileup", strength)
+    np.testing.assert_allclose(out[MULTIPLICITY], X[MULTIPLICITY] + strength, rtol=1e-6)
+    pd.testing.assert_frame_equal(out.drop(columns=MULTIPLICITY),
+                                  X.drop(columns=MULTIPLICITY), check_exact=True)
+
+
+@pytest.mark.parametrize("strength", STRENGTHS["resolution"])
+def test_resolution_noise_has_the_right_size_for_every_feature(X, strength):
+    noise = (drift(X, "resolution", strength, rng(), train_std=STD) - X).to_numpy("float64")
+    np.testing.assert_allclose(noise.std(axis=0), strength * STD, rtol=0.03)
+    assert np.all(np.abs(noise.mean(axis=0)) < 0.05 * strength * STD)
+
+
+def test_same_seed_gives_same_noise(X):
+    a = drift(X, "resolution", 0.1, np.random.default_rng(7), train_std=STD)
+    b = drift(X, "resolution", 0.1, np.random.default_rng(7), train_std=STD)
+    c = drift(X, "resolution", 0.1, np.random.default_rng(8), train_std=STD)
+    pd.testing.assert_frame_equal(a, b, check_exact=True)
+    assert not a.equals(c)
+
+
+def test_the_shift_survives_scaling(X):
+    """The old scaler must not hide the drift: +5 particles is +5/std after scaling."""
+    from sklearn.preprocessing import StandardScaler
+    scaler = StandardScaler().fit(X.to_numpy())
+    shift = scale(drift(X, "pileup", 5), scaler) - scale(X, scaler)
+    np.testing.assert_allclose(shift[:, 3], 5 / scaler.scale_[3], rtol=1e-3)
+
+
+def test_bad_input_is_refused(X):
+    with pytest.raises(ValueError):
+        drift(X, "typo", 0.1)
+    with pytest.raises(ValueError):
+        drift(X, "resolution", 0.1)

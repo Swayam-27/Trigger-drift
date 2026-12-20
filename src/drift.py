@@ -1,0 +1,53 @@
+"""Make a drifted copy of the jets, imitating a detector that slowly changes.
+
+Order matters: drift() works on RAW features, and the saved training scaler is
+applied afterwards, because a real trigger keeps using its old scaler:
+
+    X_drifted = drift(X_test_raw, "pileup", 5, rng)
+    X_input = scale(X_drifted, scaler)      # same scaler as in training
+"""
+
+import numpy as np
+
+MASS = "mass_mmdt"              # jet mass
+MULTIPLICITY = "multiplicity"   # number of particles in the jet
+
+# Every drift kind and the strengths we test (the table in CLAUDE.md)
+STRENGTHS = {
+    "energy_scale": [-0.10, -0.05, -0.02, 0.02, 0.05, 0.10],
+    "pileup": [2, 5, 10],
+    "resolution": [0.02, 0.05, 0.10],
+}
+
+
+def drift(X_raw, kind, strength, rng=None, *, train_std=None):
+    """Return a drifted copy of X_raw. X_raw itself is never changed.
+
+    X_raw: DataFrame of raw (unscaled) features.
+    kind, strength: see STRENGTHS. Strength 0 returns the same values.
+    rng: np.random.default_rng(seed). Only "resolution" is random and needs it.
+    train_std: each feature's std on the TRAINING set, in column order
+        (scaler.scale_). Only "resolution" needs it.
+    """
+    X = X_raw.copy()
+
+    if kind == "energy_scale":
+        # Only the mass moves: most other features are ratios of energies,
+        # so a shift common to all energies cancels out of them.
+        X[MASS] = X[MASS] * (1 + strength)
+
+    elif kind == "pileup":
+        X[MULTIPLICITY] = X[MULTIPLICITY] + strength
+
+    elif kind == "resolution":
+        if rng is None or train_std is None:
+            raise ValueError("resolution drift needs rng and train_std")
+        # One random number per jet and feature, scaled to that feature's size
+        sigma = strength * np.asarray(train_std)
+        noise = rng.normal(size=X.shape) * sigma
+        X = X + noise.astype("float32")
+
+    else:
+        raise ValueError(f"Unknown drift kind {kind!r}; use one of {list(STRENGTHS)}")
+
+    return X.astype(X_raw.dtypes)
