@@ -10,6 +10,7 @@ import keras
 from hgq.config import QuantizerConfig
 from hgq.constraints import Constant
 from hgq.layers import QDense
+from hgq.quantizer.internal.fixed_point_quantizer import get_fixed_quantizer
 from hgq.utils import trace_minmax
 from keras import layers, regularizers
 
@@ -142,3 +143,20 @@ def set_integer_bits(model, X_train):
     Does nothing to "learned" models, whose ranges were set by training.
     """
     trace_minmax(model, X_train, batch_size=4096)
+
+
+def set_overflow(model, mode):
+    """Choose what an already-trained model does with values that do not fit.
+
+    "wrap": they wrap around to the other end of the range (like a car's
+        odometer going from 999 to 000). "sat": they stop at the edge.
+    Only the data quantizers change. Weights and biases are fixed numbers that
+    drift cannot touch. The number formats and all weights stay the same.
+    """
+    if mode not in ("wrap", "sat"):
+        raise ValueError("mode must be 'wrap' or 'sat'")
+    for layer in model.layers:
+        q = layer.iq.quantizer
+        q._overflow_mode = mode.upper()
+        q.stateless_quantizer = get_fixed_quantizer(q.round_mode, mode.upper())
+    model.predict_function = None  # Keras caches the old behaviour otherwise

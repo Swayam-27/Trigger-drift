@@ -6,7 +6,7 @@ The one exception is plot_feature_shift, which shows the input data itself.
 import matplotlib.pyplot as plt
 import numpy as np
 
-BLUE, ORANGE, INK, MUTED, GRID = "#257de0", "#f47230", "#191919", "#666666", "#e7e7e7"
+BLUE, ORANGE, AQUA, INK, MUTED, GRID = "#257de0", "#f47230", "#00b894", "#191919", "#666666", "#e7e7e7"
 
 
 def plot_accuracy_vs_bits(results, out_path=None):
@@ -85,3 +85,72 @@ def plot_feature_shift(X_before, X_after, columns, title, out_path=None, ncols=4
     if out_path is not None:
         fig.savefig(out_path)
     return fig
+
+
+def drift_losses(results, metric="accuracy"):
+    """Clean score minus drifted score, one row per evaluation.
+
+    Each model is compared with its OWN clean score. Models at chance level
+    (clean accuracy below 0.25) are dropped: they have nothing to lose.
+    """
+    keys = ["model_kind", "bits", "seed", "backend", "overflow"]
+    r = results.copy()
+    r["bits"] = r["bits"].fillna(0).astype(int)       # 0 stands for float
+    r["overflow"] = r["overflow"].fillna("")
+    clean = r[r["drift_kind"] == "none"].drop_duplicates(keys)
+    clean = clean.loc[clean["accuracy"] >= 0.25, keys + [metric]]
+    merged = r[r["drift_kind"] != "none"].merge(clean, on=keys, suffixes=("", "_clean"))
+    merged["lost"] = merged[f"{metric}_clean"] - merged[metric]
+    return merged
+
+
+def plot_drift_loss(results, metric="accuracy", out_path=None):
+    """Headline plot: score lost under drift against bit width (Keras rows).
+
+    Each seed's loss is first averaged over the strengths of a drift kind;
+    the plot shows the mean and spread of that number over seeds.
+    """
+    lost = drift_losses(results[results["backend"] == "keras"], metric)
+    factor, unit = (100, "Accuracy lost (points)") if metric == "accuracy" else (1, "Macro AUC lost")
+    per_seed = lost.groupby(["model_kind", "bits", "drift_kind", "seed"])["lost"].mean() * factor
+    stats = per_seed.groupby(["model_kind", "bits", "drift_kind"]).agg(["mean", "std", "count"])
+
+    bits = sorted(b for b in lost["bits"].unique() if b > 0)
+    x = {b: i for i, b in enumerate(bits)}
+    x[0] = len(bits)                                   # float goes at the far right
+    fig, axes = plt.subplots(1, 2, figsize=(10, 4.4), dpi=150, sharey=True)
+    for ax, kind, title in zip(axes, ("quant", "quant_learned"),
+                               ("Range covers the maximum (wrap)",
+                                "Learned range, outliers clamped")):
+        for j, (drift_kind, label, color, marker) in enumerate((
+                ("energy_scale", "Energy scale", BLUE, "o"),
+                ("pileup", "Pileup", ORANGE, "s"),
+                ("resolution", "Resolution", AQUA, "^"))):
+            s = stats.reset_index()
+            s = s[s["drift_kind"] == drift_kind]
+            line, flt = s[s["model_kind"] == kind], s[s["model_kind"] == "float"]
+            nudge = (j - 1) * 0.06                     # keeps error bars apart
+            ax.errorbar([x[b] + nudge for b in line["bits"]], line["mean"],
+                        yerr=line["std"].fillna(0), color=color, lw=2, marker=marker,
+                        ms=7, capsize=3, elinewidth=1.5, label=label)
+            ax.plot([x[0] + nudge] * len(flt), flt["mean"], color=color, marker=marker,
+                    ms=7, ls="", mfc="white", mew=1.5)
+        ax.axhline(0, color=MUTED, lw=1)
+        ax.set_xlim(-0.4, len(bits) + 0.4)
+        ax.set_xticks(list(x.values()), [str(b) if b else "float" for b in x])
+        ax.set_xlabel("Bits per number", color=INK)
+        ax.set_title(title, loc="left", color=INK, fontsize=10)
+        ax.grid(axis="y", color=GRID, lw=0.8)
+        ax.set_axisbelow(True)
+        ax.spines[["top", "right", "left", "bottom"]].set_visible(False)
+        ax.tick_params(colors=MUTED, length=0)
+    axes[0].set_ylabel(unit, color=INK)
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="upper right", ncols=3, frameon=False,
+               labelcolor=MUTED, fontsize=9)
+    fig.suptitle("Lost under drift (mean over strengths, ± std over seeds)",
+                 x=0.01, ha="left", color=INK, fontsize=11)
+    fig.tight_layout()
+    if out_path is not None:
+        fig.savefig(out_path)
+    return fig, stats

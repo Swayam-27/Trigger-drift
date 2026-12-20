@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from src.models import build_quant_mlp, set_integer_bits  # noqa: E402
+from src.models import build_quant_mlp, set_integer_bits, set_overflow  # noqa: E402
 
 BITS = [16, 12, 8, 6, 4, 3, 2]
 
@@ -77,3 +77,16 @@ def test_save_and_reload_is_identical(tmp_path, range_mode):
     model.save(tmp_path / "m.keras")
     again = keras.models.load_model(tmp_path / "m.keras")
     np.testing.assert_array_equal(model.predict(X, verbose=0), again.predict(X, verbose=0))
+
+
+@pytest.mark.parametrize("range_mode,native", [("max", "wrap"), ("learned", "sat")])
+def test_set_overflow_changes_only_values_that_do_not_fit(range_mode, native):
+    other = {"wrap": "sat", "sat": "wrap"}[native]
+    model, X = trained(4, range_mode)
+    inside, outside = X * 0.01, X * 8
+    before_in, before_out = model.predict(inside, verbose=0), model.predict(outside, verbose=0)
+    set_overflow(model, other)
+    np.testing.assert_array_equal(model.predict(inside, verbose=0), before_in)
+    assert not np.array_equal(model.predict(outside, verbose=0), before_out)
+    set_overflow(model, native)  # and back again: nothing else was changed
+    np.testing.assert_array_equal(model.predict(outside, verbose=0), before_out)

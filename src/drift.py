@@ -9,6 +9,8 @@ applied afterwards, because a real trigger keeps using its old scaler:
 
 import numpy as np
 
+from src.data import scale
+
 MASS = "mass_mmdt"              # jet mass
 MULTIPLICITY = "multiplicity"   # number of particles in the jet
 
@@ -51,3 +53,17 @@ def drift(X_raw, kind, strength, rng=None, *, train_std=None):
         raise ValueError(f"Unknown drift kind {kind!r}; use one of {list(STRENGTHS)}")
 
     return X.astype(X_raw.dtypes)
+
+
+def drifted_test_sets(X_raw, scaler, seed=0):
+    """Yield (kind, strength, X_scaled) for clean data and then every drift.
+
+    Every model sees exactly the same drifted jets, noise included, so any
+    difference between models comes from the models.
+    """
+    yield "none", 0.0, scale(X_raw, scaler)
+    for kind, strengths in STRENGTHS.items():
+        for strength in strengths:
+            rng = np.random.default_rng(seed)
+            X = drift(X_raw, kind, strength, rng, train_std=scaler.scale_)
+            yield kind, float(strength), scale(X, scaler)
