@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from src.models import build_quant_mlp, set_integer_bits, set_overflow  # noqa: E402
+from src.models import DriftedBatches, build_quant_mlp, set_integer_bits, set_overflow  # noqa: E402
 
 BITS = [16, 12, 8, 6, 4, 3, 2]
 
@@ -90,3 +90,24 @@ def test_set_overflow_changes_only_values_that_do_not_fit(range_mode, native):
     assert not np.array_equal(model.predict(outside, verbose=0), before_out)
     set_overflow(model, native)  # and back again: nothing else was changed
     np.testing.assert_array_equal(model.predict(outside, verbose=0), before_out)
+
+
+def test_drifted_batches_keep_every_jet_with_its_label():
+    import pandas as pd
+    from sklearn.preprocessing import StandardScaler
+    from src.drift import MASS, MULTIPLICITY
+    n = 1000
+    X = pd.DataFrame({"id": np.arange(n), MASS: 80.0, MULTIPLICITY: 40.0}, dtype="float32")
+    X.loc[::2, [MASS, MULTIPLICITY]] = [90.0, 50.0]
+    before = X.copy()
+    scaler = StandardScaler().fit(X.to_numpy())
+    scaler.scale_[0] *= 1e-6     # hardly any noise on "id", so jets stay recognisable
+    batches = DriftedBatches(X, np.arange(n), scaler, seed=0, batch_size=128)
+    seen = []
+    for i in range(len(batches)):
+        inputs, labels = batches[i]
+        ids = inputs[:, 0] * scaler.scale_[0] + scaler.mean_[0]
+        np.testing.assert_allclose(ids, labels, atol=0.01)
+        seen.extend(labels)
+    assert sorted(seen) == list(range(n))
+    pd.testing.assert_frame_equal(X, before)

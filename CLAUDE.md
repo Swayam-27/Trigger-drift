@@ -37,7 +37,7 @@ Hard deadline: CERN openlab application, 21 January 2027, 23:59 Geneva time. The
 | 2-bit models | Shown in the clean plot. Leave any model that is at chance level out of drift conclusions: it has no accuracy to lose |
 | Overflow | Test both wrap (hls4ml default) and saturate in the hls4ml check |
 | Main metric | Accuracy for the headline plot. Macro AUC (one-vs-rest) as the second plot |
-| Fixes to test | (1) drift-aware training on the 4-, 3- and 2-bit models, (2) saturate on overflow |
+| Fixes to test | Drift-aware training on the learned-range models at 16, 4, 3 and 2 bits, 5 seeds each (decided 2026-12-21). Reason: Phase 4 showed the high-bit models lose the most, so 16 bits is included. Saturate was tested in Phase 4 and is not a separate fix: it changes nothing for `quant`, and `quant_learned` already uses it |
 
 ## Drift kinds
 
@@ -118,7 +118,7 @@ All plots are made from this CSV. Never write results anywhere else.
 2. Bit widths: HGQ2 MLP at each bit width x 5 seeds, clean accuracy. Done when the accuracy vs bits plot is flat down to about 6 bits and then falls.
 3. Drift: `drift.py` + tests + histograms of each feature before/after. Done when strength 0 matches clean exactly and shifts look as expected.
 4. Main experiment: every model x every drift kind x every strength (Keras). Then hls4ml check on the 16-, 6- and 3-bit models, with wrap and with saturate, clean and drifted. Done when the headline plot exists (bits on x, mean accuracy lost on y, error bars over seeds, one line per drift kind) plus the AUC version, plus a table of Keras vs hls4ml agreement.
-5. Fixes: drift-aware training (each batch gets a random small drift of a random kind) for 4/3/2 bits; saturate. Rerun Phase 4 on them. Done when a before/after plot exists.
+5. Fixes: drift-aware training (each batch gets a random small drift of a random kind) for the learned-range models at 16/4/3/2 bits. Rerun Phase 4 on them (hls4ml check at 16 and 3 bits, saturate). Done when a before/after plot exists.
 6. Write-up: clean repo, README with the headline plot first, a function others can call to run the drift test on their own hls4ml model, 4-page report.
 
 Checkpoints: end of week 1 = Phases 0 to 1 done and at least 3 bit widths working. If HGQ2 blocks progress for more than 2 days, switch to the fallback and say so.

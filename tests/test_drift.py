@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.data import scale  # noqa: E402
-from src.drift import MASS, MULTIPLICITY, STRENGTHS, drift  # noqa: E402
+from src.drift import MASS, MULTIPLICITY, STRENGTHS, drift, random_drift  # noqa: E402
 
 # Made-up jets: four features of very different size
 STD = np.array([0.01, 1.0, 40.0, 20.0])
@@ -81,3 +81,18 @@ def test_bad_input_is_refused(X):
         drift(X, "typo", 0.1)
     with pytest.raises(ValueError):
         drift(X, "resolution", 0.1)
+
+
+def test_random_drift_stays_inside_the_tested_range(X):
+    small, r, seen = X.iloc[:200], rng(), set()
+    for _ in range(200):
+        out = random_drift(small, r, STD)
+        if not np.array_equal(out["small"], small["small"]):
+            seen.add("resolution")
+            assert (out["small"] - small["small"]).std() < 0.13 * STD[0]
+            continue
+        ratio, extra = (out[MASS] / small[MASS]).mean(), (out[MULTIPLICITY] - small[MULTIPLICITY]).mean()
+        assert 0.899 < ratio < 1.101 and -0.01 < extra < 10.01
+        seen |= {"energy_scale"} if abs(ratio - 1) > 1e-6 else set()
+        seen |= {"pileup"} if extra > 0.5 else set()
+    assert seen == set(STRENGTHS)

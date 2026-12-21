@@ -154,3 +154,45 @@ def plot_drift_loss(results, metric="accuracy", out_path=None):
     if out_path is not None:
         fig.savefig(out_path)
     return fig, stats
+
+
+def plot_before_after(results, out_path=None):
+    """Accuracy of normal and drift-aware training, on clean and drifted jets.
+
+    Accuracy itself is shown, not accuracy lost, so that any price paid on
+    clean jets is visible too. Drift panels average over the strengths.
+    """
+    r = results[results["backend"] == "keras"]
+    bits = sorted(r.loc[r["model_kind"] == "quant_driftaware", "bits"].unique())
+    r = r[r["bits"].isin(bits)]
+    per_seed = r.groupby(["model_kind", "drift_kind", "bits", "seed"])["accuracy"].mean() * 100
+    stats = per_seed.groupby(["model_kind", "drift_kind", "bits"]).agg(["mean", "std", "count"])
+
+    fig, axes = plt.subplots(1, 4, figsize=(12, 4), dpi=150, sharey=True)
+    for ax, (drift_kind, title) in zip(axes, (
+            ("none", "Clean jets"), ("energy_scale", "Energy scale"),
+            ("pileup", "Pileup"), ("resolution", "Resolution"))):
+        for kind, label, color, marker in (
+                ("quant_learned", "Normal training", ORANGE, "s"),
+                ("quant_driftaware", "Drift-aware training", BLUE, "o")):
+            s = stats.loc[kind, drift_kind]
+            ax.errorbar(range(len(bits)), s["mean"], yerr=s["std"].fillna(0), color=color,
+                        lw=2, marker=marker, ms=7, capsize=3, elinewidth=1.5, label=label)
+        ax.set_xticks(range(len(bits)), [str(int(b)) for b in bits])
+        ax.set_xlim(-0.4, len(bits) - 0.6)
+        ax.set_xlabel("Bits per number", color=INK)
+        ax.set_title(title, loc="left", color=INK, fontsize=10)
+        ax.grid(axis="y", color=GRID, lw=0.8)
+        ax.set_axisbelow(True)
+        ax.spines[["top", "right", "left"]].set_visible(False)
+        ax.tick_params(colors=MUTED, length=0)
+    axes[0].set_ylabel("Accuracy (%)", color=INK)
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="upper right", ncols=2, frameon=False,
+               labelcolor=MUTED, fontsize=9)
+    fig.suptitle("Does training on drifted jets help? (mean over strengths, ± std over seeds)",
+                 x=0.01, ha="left", color=INK, fontsize=11)
+    fig.tight_layout()
+    if out_path is not None:
+        fig.savefig(out_path)
+    return fig, stats

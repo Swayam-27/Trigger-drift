@@ -7,12 +7,16 @@ Architecture = the standard hls4ml jet-tagging benchmark:
 import math
 
 import keras
+import numpy as np
 from hgq.config import QuantizerConfig
 from hgq.constraints import Constant
 from hgq.layers import QDense
 from hgq.quantizer.internal.fixed_point_quantizer import get_fixed_quantizer
 from hgq.utils import trace_minmax
 from keras import layers, regularizers
+
+from src.data import scale
+from src.drift import random_drift
 
 N_FEATURES = 16
 N_CLASSES = 5
@@ -160,3 +164,45 @@ def set_overflow(model, mode):
         q._overflow_mode = mode.upper()
         q.stateless_quantizer = get_fixed_quantizer(q.round_mode, mode.upper())
     model.predict_function = None  # Keras caches the old behaviour otherwise
+
+
+class DriftedBatches(keras.utils.PyDataset):
+    """Feeds the network shuffled batches, each with its own random drift."""
+
+    def __init__(self, X_raw, y, scaler, seed, batch_size):
+        super().__init__()
+        self.X_raw, self.y, self.scaler = X_raw, y, scaler
+        self.batch_size = batch_size
+        self.rng = np.random.default_rng(seed)
+        self.order = self.rng.permutation(len(y))
+
+    def __len__(self):
+        return math.ceil(len(self.y) / self.batch_size)
+
+    def __getitem__(self, i):
+        rows = self.order[i * self.batch_size:(i + 1) * self.batch_size]
+        X = random_drift(self.X_raw.iloc[rows], self.rng, self.scaler.scale_)
+        return scale(X, self.scaler), self.y[rows]
+
+    def on_epoch_end(self):
+        self.order = self.rng.permutation(len(self.y))
+
+
+def train_drift_aware(model, X_train_raw, y_train, scaler, seed, epochs=30,
+                      batch_size=1024, verbose=2):
+    """Same as train(), except that every batch is drifted a little.
+
+    The same last 25% of the training set is held out. It gets drifted once,
+    batch by batch, so early stopping also favours models that survive drift.
+    """
+    n_fit = int(len(y_train) * 0.75)
+    batches = DriftedBatches(X_train_raw.iloc[:n_fit], y_train[:n_fit], scaler,
+                             seed, batch_size)
+    rng = np.random.default_rng(10_000 + seed)   # not the training stream
+    X_val = np.concatenate([
+        scale(random_drift(X_train_raw.iloc[i:i + batch_size], rng, scaler.scale_), scaler)
+        for i in range(n_fit, len(y_train), batch_size)])
+    stop = keras.callbacks.EarlyStopping(monitor="val_loss", patience=5,
+                                         restore_best_weights=True)
+    return model.fit(batches, epochs=epochs, validation_data=(X_val, y_train[n_fit:]),
+                     callbacks=[stop], shuffle=False, verbose=verbose)

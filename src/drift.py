@@ -67,3 +67,19 @@ def drifted_test_sets(X_raw, scaler, seed=0):
             rng = np.random.default_rng(seed)
             X = drift(X_raw, kind, strength, rng, train_std=scaler.scale_)
             yield kind, float(strength), scale(X, scaler)
+
+
+def random_drift(X_raw, rng, train_std):
+    """Apply one drift of a random kind and random strength (for training).
+
+    Strengths are drawn anywhere inside the tested range, so the network sees
+    many small drifts and some stronger ones, not just the tested values.
+    """
+    kind = rng.choice(list(STRENGTHS))
+    if kind == "energy_scale":
+        strength = rng.uniform(-0.10, 0.10)
+    elif kind == "pileup":
+        strength = rng.integers(0, 11)       # whole particles, 0 to 10
+    else:
+        strength = rng.uniform(0, 0.10)
+    return drift(X_raw, kind, strength, rng, train_std=train_std)
