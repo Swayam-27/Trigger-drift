@@ -14,7 +14,7 @@ from src.data import scale
 MASS = "mass_mmdt"              # jet mass
 MULTIPLICITY = "multiplicity"   # number of particles in the jet
 
-# Every drift kind and the strengths we test (the table in CLAUDE.md)
+# Every drift kind and the strengths we test (see the README)
 STRENGTHS = {
     "energy_scale": [-0.10, -0.05, -0.02, 0.02, 0.05, 0.10],
     "pileup": [2, 5, 10],

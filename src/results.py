@@ -1,7 +1,7 @@
 """Append one evaluation result to results/results.csv (the single source of truth).
 
 Every evaluation in the project calls append_result() exactly once.
-The column order and allowed values follow CLAUDE.md.
+Columns: see COLUMNS below. Allowed values are checked in _check().
 """
 
 import csv
