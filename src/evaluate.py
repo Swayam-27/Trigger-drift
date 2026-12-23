@@ -14,7 +14,10 @@ def scores_from_probs(probs, y_true):
     # float32 softmax rows can miss 1.0 by rounding; sklearn's AUC checks this
     probs = probs / probs.sum(axis=1, keepdims=True)
     acc = accuracy_score(y_true, probs.argmax(axis=1))
-    auc = roc_auc_score(y_true, probs, multi_class="ovr", average="macro")
+    if probs.shape[1] == 2:   # two classes: sklearn wants only the score of class 1
+        auc = roc_auc_score(y_true, probs[:, 1])
+    else:
+        auc = roc_auc_score(y_true, probs, multi_class="ovr", average="macro")
     return {"accuracy": float(acc), "auc_macro": float(auc), "n_test": int(len(y_true))}
 
 

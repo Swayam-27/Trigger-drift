@@ -9,7 +9,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.data import scale  # noqa: E402
-from src.drift import MASS, MULTIPLICITY, STRENGTHS, drift, random_drift  # noqa: E402
+from src.evaluate import softmax  # noqa: E402
+from src.drift import MASS, MULTIPLICITY, STRENGTHS, drift, drift_test, random_drift  # noqa: E402
 
 # Made-up jets: four features of very different size
 STD = np.array([0.01, 1.0, 40.0, 20.0])
@@ -96,3 +97,36 @@ def test_random_drift_stays_inside_the_tested_range(X):
         seen |= {"energy_scale"} if abs(ratio - 1) > 1e-6 else set()
         seen |= {"pileup"} if extra > 0.5 else set()
     assert seen == set(STRENGTHS)
+
+
+def fake_tagger(kind):
+    """A made-up tagger that only looks at the (scaled) mass: class 1 if heavy."""
+    def scores(X):
+        heavy = (X[:, 2] > 0).astype("float64")
+        logits = np.stack([-heavy, heavy], axis=1) * 3
+        return softmax(logits) if kind == "probs" else logits
+    return scores
+
+
+@pytest.mark.parametrize("kind", ["probs", "logits"])
+def test_drift_test_gives_one_row_per_test_set(X, kind):
+    from sklearn.preprocessing import StandardScaler
+    scaler = StandardScaler().fit(X.to_numpy())
+    y = (X[MASS] > X[MASS].mean()).astype(int).to_numpy()
+    table = drift_test(fake_tagger(kind), X, y, scaler)
+    assert len(table) == 1 + sum(len(s) for s in STRENGTHS.values())
+    assert table.iloc[0]["drift_kind"] == "none" and table.iloc[0]["accuracy"] == 1.0
+    assert table.iloc[0]["accuracy_lost"] == 0
+    pileup = table[table["drift_kind"] == "pileup"]
+    assert (pileup["accuracy_lost"] == 0).all()            # it ignores the particle count
+    big = table[(table["drift_kind"] == "energy_scale") & (table["strength"] == 0.10)]
+    assert big["accuracy_lost"].item() > 0                  # but heavier mass fools it
+
+
+def test_drift_test_and_logits_give_the_same_accuracy(X):
+    from sklearn.preprocessing import StandardScaler
+    scaler = StandardScaler().fit(X.to_numpy())
+    y = (X[MASS] > X[MASS].mean()).astype(int).to_numpy()
+    a = drift_test(fake_tagger("probs"), X, y, scaler)
+    b = drift_test(fake_tagger("logits"), X, y, scaler)
+    np.testing.assert_array_equal(a["accuracy"], b["accuracy"])

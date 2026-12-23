@@ -90,6 +90,31 @@ Then run the notebooks in `notebooks/` in order, from `00` to `05`. The hls4ml s
 
 Every number above comes from `results/results.csv`, which has one row per evaluation. The plots are drawn only from that file.
 
+## Test your own model
+
+Have a jet tagger trained on the same 16 features? One call runs every drift on it:
+
+```python
+from src.drift import drift_test
+
+table = drift_test(model, X_test_raw, y_test, scaler)
+print(table)
+```
+
+- `model`: a Keras model, a compiled hls4ml model, or any function that returns class scores
+- `X_test_raw`: raw (unscaled) test features as a DataFrame
+- `scaler`: the scaler your model was trained with
+
+You get one row per test set (clean first) with accuracy, macro AUC, and accuracy lost in points. Here is what part of it looks like for one of my 3-bit networks:
+
+```
+  drift_kind  strength  accuracy  accuracy_lost
+        none      0.00    0.7203          0.00
+energy_scale     -0.10    0.6593          6.10
+      pileup     10.00    0.6961          2.42
+  resolution      0.10    0.6720          4.83
+```
+
 ## Code map
 
 | File | Job |
